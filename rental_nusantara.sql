@@ -93,7 +93,30 @@ CREATE TABLE `settings` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 INSERT INTO `settings` (`setting_key`, `setting_value`) VALUES
-('late_fee_percent', '10');
+('late_fee_percent', '10'),
+('smtp_email', 'maulanasulthontijan@gmail.com'),
+('smtp_from_name', 'Nusantara Drive');
+
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `password_reset_otps`
+--
+
+CREATE TABLE `password_reset_otps` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `user_id` int(11) NOT NULL,
+  `email` varchar(100) NOT NULL,
+  `otp_hash` varchar(255) NOT NULL,
+  `attempts` int(11) DEFAULT 0,
+  `is_used` tinyint(1) DEFAULT 0,
+  `expires_at` datetime NOT NULL,
+  `created_at` datetime DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `idx_otp_email` (`email`,`is_used`),
+  KEY `fk_password_reset_user` (`user_id`),
+  CONSTRAINT `fk_password_reset_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- --------------------------------------------------------
 

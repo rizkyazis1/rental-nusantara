@@ -1,38 +1,79 @@
 const API_URL = 'api/backend.php';
-let appState = { user: null, cars: [], rentals: [], settings: { late_fee_percent: 10 } };
+let appState = {
+    user: null,
+    cars: [],
+    rentals: [],
+    public_stats: null,
+    smtp_settings: null,
+    settings: { late_fee_percent: 10 }
+};
 let selectedCar = null;
 let pendingRentalCarId = null;
+let pendingAuthCarId = null;
+let forgotState = {
+    email: '',
+    verifiedOtp: '',
+    cooldownTimer: null,
+    cooldownRemaining: 0
+};
 
 const App = {
     async init() {
         await this.refreshState();
     },
 
-    async refreshState() {
-        const res = await fetch(`${API_URL}?action=get_state`);
-        const data = await res.json();
+    async apiJson(url, options = {}) {
+        try {
+            const res = await fetch(url, options);
+            const text = await res.text();
+            try {
+                return JSON.parse(text);
+            } catch (parseErr) {
+                return { status: 'error', message: 'Respon server tidak valid. Periksa koneksi atau konfigurasi PHP.' };
+            }
+        } catch (netErr) {
+            return { status: 'error', message: 'Gagal terhubung ke server.' };
+        }
+    },
 
+    async refreshState() {
+        const data = await this.apiJson(`${API_URL}?action=get_state`);
+
+        const publicDash = document.getElementById('public-dashboard');
         const authView = document.getElementById('auth-view');
+        const forgotView = document.getElementById('forgot-view');
         const userView = document.getElementById('user-view');
         const adminView = document.getElementById('admin-view');
         const navbar = document.getElementById('navbar');
 
-        if (data.status === 'unauthenticated') {
-            authView.classList.remove('hidden');
+        if (data.status === 'unauthenticated' || data.status === 'error') {
+            appState.user = null;
+            appState.cars = data.cars || [];
+            appState.rentals = [];
+            appState.public_stats = data.public_stats || null;
+
             userView.classList.add('hidden');
             adminView.classList.add('hidden');
             navbar.classList.add('hidden');
+
+            if (authView.classList.contains('hidden') && forgotView.classList.contains('hidden')) {
+                publicDash.classList.remove('hidden');
+            }
+            this.renderPublicDashboard();
             return;
         }
 
         appState = data;
+        publicDash.classList.add('hidden');
         authView.classList.add('hidden');
+        forgotView.classList.add('hidden');
         navbar.classList.remove('hidden');
 
         document.getElementById('nav-user-name').textContent = data.user.nama;
         document.getElementById('nav-user-email').textContent = data.user.email;
 
         if (data.user.role === 'admin') {
+            pendingAuthCarId = null;
             document.getElementById('nav-role-badge').textContent = 'Administrator Panel';
             adminView.classList.remove('hidden');
             userView.classList.add('hidden');
@@ -42,20 +83,413 @@ const App = {
             userView.classList.remove('hidden');
             adminView.classList.add('hidden');
             this.renderUser();
+
+            if (pendingAuthCarId) {
+                const targetCarId = pendingAuthCarId;
+                pendingAuthCarId = null;
+                const targetCar = (data.cars || []).find(c => c.id === targetCarId && c.status === 'ready');
+                if (targetCar) {
+                    this.openRentalModal(targetCarId);
+                }
+            }
         }
     },
 
-    // --- AUTENTIKASI & PENGATURAN PASSWORD ---
+    // --- PUBLIC DASHBOARD (SEBELUM LOGIN) ---
+    showPublicDashboard() {
+        pendingAuthCarId = null;
+        document.getElementById('auth-pending-notice').classList.add('hidden');
+        document.getElementById('forgot-notice').classList.add('hidden');
+        document.getElementById('auth-view').classList.add('hidden');
+        document.getElementById('forgot-view').classList.add('hidden');
+        document.getElementById('public-dashboard').classList.remove('hidden');
+        this.renderPublicDashboard();
+    },
+
+    showAuthView(tab = 'login', notice = '') {
+        if (tab === 'forgot') {
+            this.showForgotView(notice);
+            return;
+        }
+        document.getElementById('public-dashboard').classList.add('hidden');
+        document.getElementById('forgot-view').classList.add('hidden');
+        document.getElementById('auth-view').classList.remove('hidden');
+
+        const noticeEl = document.getElementById('auth-pending-notice');
+        if (notice) {
+            noticeEl.textContent = notice;
+            noticeEl.classList.remove('hidden');
+        } else {
+            noticeEl.textContent = '';
+            noticeEl.classList.add('hidden');
+        }
+
+        this.switchTab(tab === 'register' ? 'register' : 'login');
+    },
+
+    showForgotView(notice = '') {
+        document.getElementById('public-dashboard').classList.add('hidden');
+        document.getElementById('auth-view').classList.add('hidden');
+        document.getElementById('navbar').classList.add('hidden');
+        document.getElementById('user-view').classList.add('hidden');
+        document.getElementById('admin-view').classList.add('hidden');
+        document.getElementById('forgot-view').classList.remove('hidden');
+
+        const noticeEl = document.getElementById('forgot-notice');
+        if (notice) {
+            noticeEl.textContent = notice;
+            noticeEl.classList.remove('hidden');
+        } else {
+            noticeEl.textContent = '';
+            noticeEl.classList.add('hidden');
+        }
+
+        const loginEmail = (document.getElementById('login-email').value || '').trim();
+        const forgotEmailEl = document.getElementById('forgot-email');
+        if (loginEmail && !forgotEmailEl.value) {
+            forgotEmailEl.value = loginEmail;
+        }
+        this.resetForgotFlow();
+    },
+
+    startRentFromPublic(carId) {
+        const car = (appState.cars || []).find(c => c.id === carId);
+        pendingAuthCarId = carId;
+        const msg = car
+            ? `Silakan masuk atau daftar akun untuk melanjutkan penyewaan ${car.nama_mobil}.`
+            : 'Silakan masuk atau daftar akun untuk melanjutkan penyewaan mobil.';
+        this.showAuthView('login', msg);
+    },
+
+    renderPublicDashboard() {
+        const cars = appState.cars || [];
+        const stats = appState.public_stats || {
+            total_cars: cars.length,
+            ready_cars: cars.filter(c => c.status === 'ready').length,
+            completed_rentals: 0,
+            min_price: cars.length ? Math.min(...cars.map(c => parseInt(c.harga_per_hari) || 0)) : 0
+        };
+
+        document.getElementById('pub-stat-total').textContent = stats.total_cars;
+        document.getElementById('pub-stat-ready').textContent = stats.ready_cars;
+        document.getElementById('pub-stat-minprice').textContent = this.rupiah(stats.min_price || 0);
+        document.getElementById('pub-stat-completed').textContent = stats.completed_rentals || 0;
+
+        const catSelect = document.getElementById('public-category-filter');
+        const currentCat = catSelect.value || 'all';
+        const categories = [...new Set(cars.map(c => (c.kategori || '').trim()).filter(Boolean))];
+        catSelect.innerHTML = '<option value="all">Semua Kategori</option>' + categories.map(cat =>
+            `<option value="${this.escapeHtml(cat)}">${this.escapeHtml(cat)}</option>`
+        ).join('');
+        catSelect.value = categories.includes(currentCat) ? currentCat : 'all';
+
+        const query = (document.getElementById('public-search-input').value || '').trim().toLowerCase();
+        const statusFilter = document.getElementById('public-status-filter').value || 'all';
+        const catFilter = catSelect.value || 'all';
+
+        const filtered = cars.filter(car => {
+            if (statusFilter !== 'all' && car.status !== statusFilter) return false;
+            if (catFilter !== 'all' && (car.kategori || '').trim() !== catFilter) return false;
+            if (query) {
+                const hay = `${car.nama_mobil} ${car.kategori} ${car.transmisi} ${car.kapasitas} ${car.deskripsi || ''}`.toLowerCase();
+                if (!hay.includes(query)) return false;
+            }
+            return true;
+        });
+
+        const grid = document.getElementById('public-car-grid');
+        if (!filtered.length) {
+            grid.innerHTML = `
+                <div class="col-span-full bg-white rounded-3xl border border-slate-200 p-10 text-center space-y-2">
+                    <i class="fa-solid fa-car-burst text-3xl text-slate-300"></i>
+                    <p class="font-bold text-slate-700">Tidak ada unit armada yang sesuai dengan filter.</p>
+                    <p class="text-xs text-slate-500">Coba ubah kata kunci pencarian atau filter status/kategori.</p>
+                </div>
+            `;
+            return;
+        }
+
+        grid.innerHTML = filtered.map(car => {
+            const ready = car.status === 'ready';
+            const desc = (car.deskripsi || '').trim();
+            return `
+                <div class="bg-white rounded-3xl border ${ready ? 'border-slate-200 hover:shadow-lg' : 'border-rose-200 opacity-85'} overflow-hidden flex flex-col justify-between transition">
+                    <div>
+                        <div class="relative h-44 bg-slate-200">
+                            <img src="${this.escapeHtml(car.gambar_url)}" alt="${this.escapeHtml(car.nama_mobil)}" class="w-full h-full object-cover ${!ready ? 'grayscale' : ''}">
+                            <div class="absolute top-3 right-3">
+                                ${ready
+                    ? `<span class="bg-emerald-500 text-white text-xs font-extrabold px-3 py-1 rounded-full shadow">● READY</span>`
+                    : `<span class="bg-rose-600 text-white text-xs font-extrabold px-3 py-1 rounded-full shadow">SEDANG DIRENTAL</span>`
+                }
+                            </div>
+                        </div>
+                        <div class="p-5">
+                            <span class="text-[11px] font-bold uppercase text-blue-600">${this.escapeHtml(car.kategori)}</span>
+                            <h3 class="text-lg font-extrabold text-slate-900">${this.escapeHtml(car.nama_mobil)}</h3>
+                            <p class="text-xs text-slate-500 mt-1">${this.escapeHtml(car.transmisi)} • ${this.escapeHtml(car.kapasitas)}</p>
+                            ${desc
+                    ? `<p class="text-xs text-slate-600 mt-2.5 leading-relaxed whitespace-pre-line">${this.escapeHtml(desc)}</p>`
+                    : `<p class="text-xs text-slate-400 italic mt-2.5">Unit siap jalan &amp; terawat berkala.</p>`
+                }
+                        </div>
+                    </div>
+                    <div class="p-5 pt-0">
+                        <div class="border-t border-slate-100 pt-3 mb-3 flex justify-between items-center">
+                            <span class="text-xs text-slate-400">Tarif / Hari</span>
+                            <span class="text-base font-extrabold text-slate-900">${this.rupiah(car.harga_per_hari)}</span>
+                        </div>
+                        ${ready
+                    ? `<button onclick="App.startRentFromPublic('${this.escapeHtml(car.id)}')" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl text-sm transition"><i class="fa-solid fa-right-to-bracket mr-1"></i> Login untuk Sewa</button>`
+                    : `<button disabled class="w-full bg-rose-100 text-rose-700 font-bold py-2.5 rounded-xl text-sm cursor-not-allowed">Sedang Dirental</button>`
+                }
+                    </div>
+                </div>
+            `;
+        }).join('');
+    },
+
+    // --- AUTENTIKASI, LUPA SANDI OTP GMAIL & PENGATURAN PASSWORD ---
     switchTab(tab) {
-        const isLogin = tab === 'login';
+        const isLogin = tab !== 'register';
+        const isRegister = tab === 'register';
+
         document.getElementById('form-login').classList.toggle('hidden', !isLogin);
-        document.getElementById('form-register').classList.toggle('hidden', isLogin);
+        document.getElementById('form-register').classList.toggle('hidden', !isRegister);
+
         document.getElementById('tab-login').className = isLogin
-            ? 'py-2 text-sm font-bold rounded-lg bg-white text-blue-600 shadow-sm'
-            : 'py-2 text-sm font-bold rounded-lg text-slate-500';
-        document.getElementById('tab-register').className = !isLogin
-            ? 'py-2 text-sm font-bold rounded-lg bg-white text-emerald-600 shadow-sm'
-            : 'py-2 text-sm font-bold rounded-lg text-slate-500';
+            ? 'py-2 text-xs sm:text-sm font-bold rounded-lg bg-white text-blue-600 shadow-sm'
+            : 'py-2 text-xs sm:text-sm font-bold rounded-lg text-slate-500';
+        document.getElementById('tab-register').className = isRegister
+            ? 'py-2 text-xs sm:text-sm font-bold rounded-lg bg-white text-emerald-600 shadow-sm'
+            : 'py-2 text-xs sm:text-sm font-bold rounded-lg text-slate-500';
+
+        const subtitle = document.getElementById('auth-subtitle');
+        subtitle.textContent = isRegister
+            ? 'Daftar akun baru dan dapatkan Kartu Member Digital gratis'
+            : 'Masuk ke akun Nusantara Drive untuk melanjutkan penyewaan';
+    },
+
+    setForgotFeedback(type, message) {
+        const box = document.getElementById('forgot-feedback');
+        if (!message) {
+            box.textContent = '';
+            box.className = 'hidden rounded-xl p-3 text-xs font-semibold';
+            return;
+        }
+        const clsMap = {
+            success: 'bg-emerald-50 border border-emerald-200 text-emerald-800',
+            error: 'bg-rose-50 border border-rose-200 text-rose-800',
+            info: 'bg-blue-50 border border-blue-200 text-blue-800'
+        };
+        box.textContent = message;
+        box.className = `rounded-xl p-3 text-xs font-semibold ${clsMap[type] || clsMap.info}`;
+    },
+
+    setForgotStep(step) {
+        document.getElementById('form-forgot-request').classList.toggle('hidden', step !== 1);
+        document.getElementById('form-forgot-verify').classList.toggle('hidden', step !== 2);
+        document.getElementById('form-forgot-reset').classList.toggle('hidden', step !== 3);
+
+        [1, 2, 3].forEach(idx => {
+            const el = document.getElementById(`forgot-step-badge-${idx}`);
+            if (idx === step) {
+                el.className = 'text-blue-600 font-extrabold';
+            } else if (idx < step) {
+                el.className = 'text-emerald-600 font-bold';
+            } else {
+                el.className = 'text-slate-400';
+            }
+        });
+    },
+
+    startOtpCooldown(seconds = 60) {
+        if (forgotState.cooldownTimer) {
+            clearInterval(forgotState.cooldownTimer);
+            forgotState.cooldownTimer = null;
+        }
+        const btn = document.getElementById('btn-forgot-resend');
+        forgotState.cooldownRemaining = Math.max(0, parseInt(seconds) || 0);
+
+        const updateLabel = () => {
+            if (forgotState.cooldownRemaining > 0) {
+                btn.disabled = true;
+                btn.textContent = `Kirim Ulang (${forgotState.cooldownRemaining}d)`;
+            } else {
+                btn.disabled = false;
+                btn.textContent = 'Kirim Ulang OTP';
+                if (forgotState.cooldownTimer) {
+                    clearInterval(forgotState.cooldownTimer);
+                    forgotState.cooldownTimer = null;
+                }
+            }
+        };
+
+        updateLabel();
+        if (forgotState.cooldownRemaining > 0) {
+            forgotState.cooldownTimer = setInterval(() => {
+                forgotState.cooldownRemaining = Math.max(0, forgotState.cooldownRemaining - 1);
+                updateLabel();
+            }, 1000);
+        }
+    },
+
+    resetForgotFlow() {
+        if (forgotState.cooldownTimer) {
+            clearInterval(forgotState.cooldownTimer);
+            forgotState.cooldownTimer = null;
+        }
+        forgotState.verifiedOtp = '';
+        document.getElementById('forgot-otp').value = '';
+        document.getElementById('forgot-new-password').value = '';
+        document.getElementById('forgot-confirm-password').value = '';
+        this.setForgotFeedback('', '');
+        this.setForgotStep(1);
+    },
+
+    async requestPasswordOtp(e) {
+        e.preventDefault();
+        const email = document.getElementById('forgot-email').value.trim().toLowerCase();
+        const btn = document.getElementById('btn-forgot-send');
+        btn.disabled = true;
+        const originalHtml = btn.innerHTML;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1.5"></i> Mengirim OTP ke Gmail...';
+        this.setForgotFeedback('', '');
+
+        const data = await this.apiJson(`${API_URL}?action=request_password_otp`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email })
+        });
+
+        btn.disabled = false;
+        btn.innerHTML = originalHtml;
+
+        if (data.status === 'success') {
+            forgotState.email = email;
+            document.getElementById('forgot-target-email').textContent = email;
+            document.getElementById('forgot-otp').value = '';
+            this.setForgotStep(2);
+            this.setForgotFeedback('success', data.message);
+            this.startOtpCooldown(data.cooldown_seconds || 60);
+        } else {
+            this.setForgotFeedback('error', data.message || 'Gagal mengirim OTP.');
+        }
+    },
+
+    async resendPasswordOtp() {
+        if (!forgotState.email) {
+            this.setForgotStep(1);
+            return;
+        }
+        const btn = document.getElementById('btn-forgot-resend');
+        btn.disabled = true;
+        btn.textContent = 'Mengirim...';
+        this.setForgotFeedback('', '');
+
+        const data = await this.apiJson(`${API_URL}?action=request_password_otp`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: forgotState.email })
+        });
+
+        if (data.status === 'success') {
+            this.setForgotFeedback('success', data.message);
+            this.startOtpCooldown(data.cooldown_seconds || 60);
+        } else {
+            this.setForgotFeedback('error', data.message || 'Gagal mengirim ulang OTP.');
+            btn.disabled = false;
+            btn.textContent = 'Kirim Ulang OTP';
+        }
+    },
+
+    async verifyPasswordOtp(e) {
+        e.preventDefault();
+        const otp = document.getElementById('forgot-otp').value.replace(/\s+/g, '');
+        const btn = document.getElementById('btn-forgot-verify');
+        btn.disabled = true;
+        const originalHtml = btn.innerHTML;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1.5"></i> Memverifikasi...';
+        this.setForgotFeedback('', '');
+
+        const data = await this.apiJson(`${API_URL}?action=verify_password_otp`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: forgotState.email, otp })
+        });
+
+        btn.disabled = false;
+        btn.innerHTML = originalHtml;
+
+        if (data.status === 'success') {
+            forgotState.verifiedOtp = otp;
+            document.getElementById('forgot-new-password').value = '';
+            document.getElementById('forgot-confirm-password').value = '';
+            this.setForgotStep(3);
+            this.setForgotFeedback('success', data.message);
+        } else {
+            this.setForgotFeedback('error', data.message || 'Kode OTP tidak valid.');
+        }
+    },
+
+    async resetPasswordWithOtp(e) {
+        e.preventDefault();
+        const new_password = document.getElementById('forgot-new-password').value;
+        const confirm_password = document.getElementById('forgot-confirm-password').value;
+
+        if (new_password.length < 6) {
+            this.setForgotFeedback('error', 'Kata sandi baru minimal 6 karakter!');
+            return;
+        }
+        if (new_password !== confirm_password) {
+            this.setForgotFeedback('error', 'Konfirmasi kata sandi baru tidak cocok!');
+            return;
+        }
+
+        const btn = document.getElementById('btn-forgot-save');
+        btn.disabled = true;
+        const originalHtml = btn.innerHTML;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1.5"></i> Menyimpan...';
+        this.setForgotFeedback('', '');
+
+        const data = await this.apiJson(`${API_URL}?action=reset_password_with_otp`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                email: forgotState.email,
+                otp: forgotState.verifiedOtp,
+                new_password,
+                confirm_password
+            })
+        });
+
+        btn.disabled = false;
+        btn.innerHTML = originalHtml;
+
+        if (data.status === 'success') {
+            alert(data.message);
+            const resetEmail = forgotState.email;
+            this.resetForgotFlow();
+            document.getElementById('login-email').value = resetEmail;
+            document.getElementById('login-password').value = '';
+            this.showAuthView('login', 'Kata sandi baru berhasil disimpan ke akun Anda. Silakan masuk.');
+        } else {
+            this.setForgotFeedback('error', data.message || 'Gagal mereset kata sandi.');
+        }
+    },
+
+    async goToForgotFromModal() {
+        const userEmail = (appState.user && appState.user.email) ? appState.user.email : '';
+        if (!confirm('Untuk mereset kata sandi menggunakan OTP Gmail, sesi login saat ini akan keluar. Lanjutkan?')) {
+            return;
+        }
+        this.closePasswordModal();
+        await fetch(`${API_URL}?action=logout`);
+        appState.user = null;
+        this.showForgotView('Masukkan email Gmail terdaftar Anda untuk menerima kode OTP reset kata sandi.');
+        if (userEmail) {
+            document.getElementById('forgot-email').value = userEmail;
+        }
     },
 
     async login(e) {
@@ -64,12 +498,11 @@ const App = {
             email: document.getElementById('login-email').value,
             password: document.getElementById('login-password').value
         };
-        const res = await fetch(`${API_URL}?action=login`, {
+        const data = await this.apiJson(`${API_URL}?action=login`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
         });
-        const data = await res.json();
         if (data.status === 'success') {
             this.refreshState();
         } else {
@@ -85,19 +518,21 @@ const App = {
             email: document.getElementById('reg-email').value,
             password: document.getElementById('reg-password').value
         };
-        const res = await fetch(`${API_URL}?action=register`, {
+        const data = await this.apiJson(`${API_URL}?action=register`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
         });
-        const data = await res.json();
         alert(data.message);
         if (data.status === 'success') this.refreshState();
     },
 
     async logout() {
         await fetch(`${API_URL}?action=logout`);
-        this.refreshState();
+        pendingAuthCarId = null;
+        document.getElementById('auth-view').classList.add('hidden');
+        document.getElementById('forgot-view').classList.add('hidden');
+        await this.refreshState();
     },
 
     openPasswordModal() {
@@ -120,12 +555,11 @@ const App = {
             return;
         }
 
-        const res = await fetch(`${API_URL}?action=change_password`, {
+        const data = await this.apiJson(`${API_URL}?action=change_password`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ old_password, new_password })
+            body: JSON.stringify({ old_password, new_password, confirm_password })
         });
-        const data = await res.json();
         alert(data.message);
         if (data.status === 'success') {
             this.closePasswordModal();
@@ -289,7 +723,7 @@ const App = {
                 <div class="bg-white rounded-3xl border ${ready ? 'border-slate-200 hover:shadow-lg' : 'border-rose-200 opacity-85'} overflow-hidden flex flex-col justify-between transition">
                     <div>
                         <div class="relative h-44 bg-slate-200">
-                            <img src="${car.gambar_url}" alt="${this.escapeHtml(car.nama_mobil)}" class="w-full h-full object-cover ${!ready ? 'grayscale' : ''}">
+                            <img src="${this.escapeHtml(car.gambar_url)}" alt="${this.escapeHtml(car.nama_mobil)}" class="w-full h-full object-cover ${!ready ? 'grayscale' : ''}">
                             <div class="absolute top-3 right-3">
                                 ${ready
                     ? `<span class="bg-emerald-500 text-white text-xs font-extrabold px-3 py-1 rounded-full shadow">● READY</span>`
@@ -313,7 +747,7 @@ const App = {
                             <span class="text-base font-extrabold text-slate-900">${this.rupiah(car.harga_per_hari)}</span>
                         </div>
                         ${ready
-                    ? `<button onclick="App.openRentalModal('${car.id}')" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl text-sm">${docsComplete ? 'Rental Sekarang' : 'Lengkapi KTP/SIM & Sewa'}</button>`
+                    ? `<button onclick="App.openRentalModal('${this.escapeHtml(car.id)}')" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl text-sm">${docsComplete ? 'Rental Sekarang' : 'Lengkapi KTP/SIM & Sewa'}</button>`
                     : `<button disabled class="w-full bg-rose-100 text-rose-700 font-bold py-2.5 rounded-xl text-sm cursor-not-allowed">Tidak Ready</button>`
                 }
                     </div>
@@ -700,7 +1134,7 @@ const App = {
 
     // --- TAMPILAN & CRUD ADMIN ---
     renderAdmin() {
-        const { cars, rentals, settings } = appState;
+        const { cars, rentals, settings, smtp_settings } = appState;
         const ready = cars.filter(c => c.status === 'ready').length;
         const rented = cars.filter(c => c.status === 'rented').length;
         const rev = rentals
@@ -717,13 +1151,36 @@ const App = {
             lateFeeInput.value = settings.late_fee_percent;
         }
 
+        if (smtp_settings) {
+            const smtpStatusEl = document.getElementById('admin-smtp-status');
+            if (smtp_settings.configured) {
+                smtpStatusEl.textContent = '✓ SMTP Gmail Aktif';
+                smtpStatusEl.className = 'text-xs font-extrabold px-3 py-1 rounded-full bg-emerald-600 text-white';
+            } else if (smtp_settings.email) {
+                smtpStatusEl.textContent = '! App Password Belum Diisi';
+                smtpStatusEl.className = 'text-xs font-extrabold px-3 py-1 rounded-full bg-amber-500 text-white';
+            } else {
+                smtpStatusEl.textContent = '! Belum Dikonfigurasi';
+                smtpStatusEl.className = 'text-xs font-extrabold px-3 py-1 rounded-full bg-amber-500 text-white';
+            }
+            const defaultSender = smtp_settings.email || 'maulanasulthontijan@gmail.com';
+            document.getElementById('admin-smtp-email').value = defaultSender;
+            document.getElementById('admin-smtp-from-name').value = smtp_settings.from_name || 'Nusantara Drive';
+            document.getElementById('admin-smtp-app-password').value = '';
+            const testEmailInput = document.getElementById('admin-smtp-test-email');
+            if (testEmailInput && !testEmailInput.value) {
+                testEmailInput.value = defaultSender;
+            }
+        }
+
         document.getElementById('admin-cars-table').innerHTML = cars.map(c => {
             const desc = (c.deskripsi || '').trim();
+            const safeId = this.escapeHtml(c.id);
             return `
             <tr class="hover:bg-slate-50">
                 <td class="py-3.5 px-6">
                     <div class="flex items-center gap-3">
-                        <img src="${c.gambar_url}" alt="${this.escapeHtml(c.nama_mobil)}" class="w-14 h-10 object-cover rounded-lg border border-slate-200 bg-slate-100">
+                        <img src="${this.escapeHtml(c.gambar_url)}" alt="${this.escapeHtml(c.nama_mobil)}" class="w-14 h-10 object-cover rounded-lg border border-slate-200 bg-slate-100">
                         <div>
                             <p class="font-bold text-slate-900">${this.escapeHtml(c.nama_mobil)}</p>
                             <span class="block text-xs font-normal text-slate-400">${this.escapeHtml(c.kategori)} • ${this.escapeHtml(c.transmisi)} (${this.escapeHtml(c.kapasitas)})</span>
@@ -742,16 +1199,16 @@ const App = {
                     </span>
                 </td>
                 <td class="py-3.5 px-6">
-                    <input type="number" id="price-${c.id}" value="${c.harga_per_hari}" step="25000" class="w-32 px-3 py-1.5 border border-slate-300 rounded-lg font-bold text-sm">
+                    <input type="number" id="price-${safeId}" value="${c.harga_per_hari}" step="25000" class="w-32 px-3 py-1.5 border border-slate-300 rounded-lg font-bold text-sm">
                 </td>
                 <td class="py-3.5 px-6 text-right space-x-1.5 whitespace-nowrap">
-                    <button onclick="App.updatePrice('${c.id}')" class="bg-slate-900 hover:bg-blue-600 text-white text-xs font-bold px-3 py-2 rounded-xl transition" title="Simpan Cepat Harga">
+                    <button onclick="App.updatePrice('${safeId}')" class="bg-slate-900 hover:bg-blue-600 text-white text-xs font-bold px-3 py-2 rounded-xl transition" title="Simpan Cepat Harga">
                         <i class="fa-solid fa-floppy-disk mr-1"></i> Harga
                     </button>
-                    <button onclick="App.openEditCarModal('${c.id}')" class="bg-amber-50 hover:bg-amber-500 text-amber-700 hover:text-white border border-amber-200 text-xs font-bold px-3 py-2 rounded-xl transition" title="Edit Info, Deskripsi & Foto Mobil">
+                    <button onclick="App.openEditCarModal('${safeId}')" class="bg-amber-50 hover:bg-amber-500 text-amber-700 hover:text-white border border-amber-200 text-xs font-bold px-3 py-2 rounded-xl transition" title="Edit Info, Deskripsi & Foto Mobil">
                         <i class="fa-solid fa-pen-to-square mr-1"></i> Edit
                     </button>
-                    <button onclick="App.deleteCar('${c.id}', '${c.nama_mobil}')" class="bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white border border-rose-200 text-xs font-bold px-3 py-2 rounded-xl transition" title="Hapus Mobil">
+                    <button onclick="App.deleteCar('${safeId}')" class="bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white border border-rose-200 text-xs font-bold px-3 py-2 rounded-xl transition" title="Hapus Mobil">
                         <i class="fa-solid fa-trash"></i>
                     </button>
                 </td>
@@ -813,16 +1270,43 @@ const App = {
     async saveLateFeeSetting(e) {
         e.preventDefault();
         const percent = parseFloat(document.getElementById('admin-late-fee-percent').value);
-        const res = await fetch(`${API_URL}?action=update_late_fee_setting`, {
+        const data = await this.apiJson(`${API_URL}?action=update_late_fee_setting`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ late_fee_percent: isNaN(percent) ? 10 : percent })
         });
-        const data = await res.json();
         alert(data.message);
         if (data.status === 'success') {
             this.refreshState();
         }
+    },
+
+    async saveSmtpSettings(e) {
+        e.preventDefault();
+        const payload = {
+            smtp_email: document.getElementById('admin-smtp-email').value.trim(),
+            smtp_from_name: document.getElementById('admin-smtp-from-name').value.trim(),
+            smtp_app_password: document.getElementById('admin-smtp-app-password').value.trim()
+        };
+        const data = await this.apiJson(`${API_URL}?action=update_smtp_settings`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        alert(data.message);
+        if (data.status === 'success') {
+            this.refreshState();
+        }
+    },
+
+    async testSmtpSettings() {
+        const testEmail = document.getElementById('admin-smtp-test-email').value.trim();
+        const data = await this.apiJson(`${API_URL}?action=test_smtp_settings`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ test_email: testEmail })
+        });
+        alert(data.message);
     },
 
     openAdminVerifyModal(rentalId) {
@@ -1029,15 +1513,16 @@ const App = {
         }
     },
 
-    async deleteCar(carId, carName) {
+    async deleteCar(carId) {
+        const car = (appState.cars || []).find(c => c.id === carId);
+        const carName = car ? car.nama_mobil : carId;
         if (!confirm(`Yakin ingin menghapus unit "${carName}" dari daftar armada?`)) return;
 
-        const res = await fetch(`${API_URL}?action=delete_car`, {
+        const data = await this.apiJson(`${API_URL}?action=delete_car`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ car_id: carId })
         });
-        const data = await res.json();
         alert(data.message);
         if (data.status === 'success') {
             this.refreshState();

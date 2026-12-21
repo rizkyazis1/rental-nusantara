@@ -37,32 +37,294 @@
         </div>
     </nav>
 
-    <!-- AUTH VIEW (LOGIN & REGISTRASI WAJIB) -->
-    <section id="auth-view" class="min-h-screen flex items-center justify-center p-4 bg-slate-900">
-        <div class="bg-white w-full max-w-md rounded-3xl shadow-2xl p-8">
-            <div class="text-center mb-6">
-                <h2 class="text-2xl font-extrabold text-slate-900">Nusantara Drive</h2>
-                <p class="text-xs text-slate-500 mt-1">Wajib registrasi akun sebelum melakukan penyewaan mobil</p>
+    <!-- PUBLIC DASHBOARD (SEBELUM LOGIN) -->
+    <div id="public-dashboard" class="hidden min-h-screen flex flex-col bg-slate-50">
+        <!-- PUBLIC NAVBAR -->
+        <nav class="sticky top-0 z-40 glass-nav border-b border-slate-200 px-4 sm:px-6 py-3.5">
+            <div class="max-w-7xl mx-auto flex flex-wrap justify-between items-center gap-3">
+                <div class="flex items-center gap-3">
+                    <div class="bg-blue-600 text-white p-2.5 rounded-xl shadow-sm"><i class="fa-solid fa-car-side text-xl"></i></div>
+                    <div>
+                        <h1 class="font-extrabold text-lg sm:text-xl text-slate-900">Nusantara<span class="text-blue-600">Drive</span></h1>
+                        <p class="text-[11px] text-slate-500 font-medium">Rental Mobil Terpercaya &amp; Transparan</p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 sm:gap-3">
+                    <button onclick="App.showForgotView()" class="text-xs sm:text-sm font-semibold text-slate-600 hover:text-blue-600 px-3 py-2 rounded-xl transition">
+                        <i class="fa-solid fa-key mr-1"></i> Lupa Sandi
+                    </button>
+                    <button onclick="App.showAuthView('register')" class="bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold px-3.5 py-2 rounded-xl text-xs sm:text-sm border border-slate-200 transition">
+                        Daftar
+                    </button>
+                    <button onclick="App.showAuthView('login')" class="bg-blue-600 hover:bg-blue-700 text-white font-bold px-4 py-2 rounded-xl text-xs sm:text-sm shadow-sm transition">
+                        <i class="fa-solid fa-right-to-bracket mr-1"></i> Masuk
+                    </button>
+                </div>
+            </div>
+        </nav>
+
+        <!-- HERO & STATISTIK ARMADA -->
+        <section class="member-card-bg text-white">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 py-12 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+                <div class="lg:col-span-7 space-y-5">
+                    <span class="inline-flex items-center gap-2 bg-white/10 border border-white/20 text-sky-200 text-xs font-bold px-3.5 py-1.5 rounded-full">
+                        <i class="fa-solid fa-gift text-amber-400"></i> Promo Member Baru: Diskon 15% Sewa Pertama
+                    </span>
+                    <h2 class="text-3xl sm:text-4xl lg:text-5xl font-extrabold leading-tight">
+                        Sewa Mobil Lebih Mudah, Aman &amp; Siap Jalan Kapan Saja
+                    </h2>
+                    <p class="text-sm sm:text-base text-sky-100/90 max-w-2xl leading-relaxed">
+                        Jelajahi ketersediaan armada real-time sebelum login. Daftar akun member dalam 1 menit, lengkapi KTP &amp; SIM, lalu nikmati proses sewa dengan surat perjanjian digital dan pembayaran fleksibel.
+                    </p>
+                    <div class="flex flex-wrap gap-3 pt-1">
+                        <a href="#public-catalog-section" class="bg-amber-400 hover:bg-amber-300 text-slate-900 font-extrabold px-5 py-3 rounded-xl text-sm shadow-lg transition">
+                            <i class="fa-solid fa-car mr-1.5"></i> Lihat Katalog Armada
+                        </a>
+                        <button onclick="App.showAuthView('register')" class="bg-white/15 hover:bg-white/25 text-white border border-white/25 font-bold px-5 py-3 rounded-xl text-sm transition">
+                            <i class="fa-solid fa-id-card mr-1.5"></i> Buat Kartu Member
+                        </button>
+                    </div>
+                </div>
+
+                <div class="lg:col-span-5 grid grid-cols-2 gap-3.5">
+                    <div class="bg-white/10 backdrop-blur border border-white/15 rounded-2xl p-4">
+                        <p class="text-[11px] uppercase tracking-wider text-sky-200 font-bold">Total Armada</p>
+                        <p class="text-3xl font-extrabold mt-1" id="pub-stat-total">0</p>
+                        <p class="text-xs text-sky-200/80 mt-1">Unit terawat rutin</p>
+                    </div>
+                    <div class="bg-emerald-500/20 backdrop-blur border border-emerald-300/30 rounded-2xl p-4">
+                        <p class="text-[11px] uppercase tracking-wider text-emerald-200 font-bold">Siap Disewa (Ready)</p>
+                        <p class="text-3xl font-extrabold text-emerald-300 mt-1" id="pub-stat-ready">0</p>
+                        <p class="text-xs text-emerald-100/80 mt-1">Langsung bisa dipesan</p>
+                    </div>
+                    <div class="bg-white/10 backdrop-blur border border-white/15 rounded-2xl p-4">
+                        <p class="text-[11px] uppercase tracking-wider text-sky-200 font-bold">Mulai Dari</p>
+                        <p class="text-xl sm:text-2xl font-extrabold text-amber-300 mt-1" id="pub-stat-minprice">Rp 0</p>
+                        <p class="text-xs text-sky-200/80 mt-1">Tarif sewa per hari</p>
+                    </div>
+                    <div class="bg-white/10 backdrop-blur border border-white/15 rounded-2xl p-4">
+                        <p class="text-[11px] uppercase tracking-wider text-sky-200 font-bold">Perjalanan Selesai</p>
+                        <p class="text-3xl font-extrabold mt-1" id="pub-stat-completed">0</p>
+                        <p class="text-xs text-sky-200/80 mt-1">Transaksi sukses</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ALUR SINGKAT -->
+        <section class="max-w-7xl mx-auto w-full px-4 sm:px-6 -mt-6 relative z-10">
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex items-start gap-3">
+                    <div class="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center font-extrabold shrink-0">1</div>
+                    <div>
+                        <p class="text-sm font-extrabold text-slate-900">Cek Armada Live</p>
+                        <p class="text-xs text-slate-500 mt-0.5">Pantau unit ready, spesifikasi, dan harga harian tanpa perlu login.</p>
+                    </div>
+                </div>
+                <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex items-start gap-3">
+                    <div class="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-extrabold shrink-0">2</div>
+                    <div>
+                        <p class="text-sm font-extrabold text-slate-900">Daftar &amp; Klaim Promo</p>
+                        <p class="text-xs text-slate-500 mt-0.5">Dapatkan kartu member digital dan diskon 15% untuk sewa pertama.</p>
+                    </div>
+                </div>
+                <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex items-start gap-3">
+                    <div class="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center font-extrabold shrink-0">3</div>
+                    <div>
+                        <p class="text-sm font-extrabold text-slate-900">Verifikasi KTP &amp; SIM</p>
+                        <p class="text-xs text-slate-500 mt-0.5">Upload data diri 1x untuk surat perjanjian digital yang sah.</p>
+                    </div>
+                </div>
+                <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex items-start gap-3">
+                    <div class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-extrabold shrink-0">4</div>
+                    <div>
+                        <p class="text-sm font-extrabold text-slate-900">Bayar &amp; Ambil Unit</p>
+                        <p class="text-xs text-slate-500 mt-0.5">Pilih Cash, QRIS, atau Transfer Bank dengan verifikasi cepat Admin.</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- KATALOG ARMADA PUBLIK -->
+        <section id="public-catalog-section" class="max-w-7xl mx-auto w-full px-4 sm:px-6 py-10 flex-1 space-y-6">
+            <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+                <div>
+                    <span class="text-xs font-extrabold uppercase tracking-wider text-blue-600">Katalog Armada Publik</span>
+                    <h3 class="text-2xl font-extrabold text-slate-900 mt-0.5">Pilih Mobil Sesuai Kebutuhan Anda</h3>
+                    <p class="text-xs sm:text-sm text-slate-500 mt-1">Klik tombol sewa pada mobil pilihan Anda untuk langsung masuk dan melanjutkan pemesanan.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2.5">
+                    <div class="relative">
+                        <i class="fa-solid fa-magnifying-glass text-slate-400 text-xs absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                        <input type="text" id="public-search-input" oninput="App.renderPublicDashboard()" placeholder="Cari mobil / transmisi..." class="pl-9 pr-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm w-48 sm:w-56 focus:outline-none focus:border-blue-500">
+                    </div>
+                    <select id="public-category-filter" onchange="App.renderPublicDashboard()" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-700">
+                        <option value="all">Semua Kategori</option>
+                    </select>
+                    <select id="public-status-filter" onchange="App.renderPublicDashboard()" class="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm font-semibold text-slate-700">
+                        <option value="all">Semua Status</option>
+                        <option value="ready">Ready Saja</option>
+                        <option value="rented">Sedang Dirental</option>
+                    </select>
+                </div>
             </div>
 
-            <div class="grid grid-cols-2 bg-slate-100 p-1 rounded-xl mb-6">
-                <button id="tab-login" onclick="App.switchTab('login')" class="py-2 text-sm font-bold rounded-lg bg-white text-blue-600 shadow-sm">Masuk</button>
-                <button id="tab-register" onclick="App.switchTab('register')" class="py-2 text-sm font-bold rounded-lg text-slate-500">Registrasi</button>
+            <div id="public-car-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6"></div>
+        </section>
+
+        <!-- FOOTER PUBLIK -->
+        <footer class="bg-white border-t border-slate-200 py-6 px-4 sm:px-6 mt-auto">
+            <div class="max-w-7xl mx-auto flex flex-wrap justify-between items-center gap-4 text-xs text-slate-500">
+                <p><strong class="text-slate-800">Nusantara Drive</strong> — Sistem Rental Mobil Full-Stack.</p>
+                <div class="flex items-center gap-4">
+                    <button onclick="App.showAuthView('login')" class="hover:text-blue-600 font-semibold">Masuk Akun</button>
+                    <button onclick="App.showAuthView('register')" class="hover:text-blue-600 font-semibold">Daftar Member</button>
+                    <button onclick="App.showForgotView()" class="hover:text-blue-600 font-semibold">Lupa Kata Sandi (OTP Gmail)</button>
+                </div>
+            </div>
+        </footer>
+    </div>
+
+    <!-- AUTH VIEW (LOGIN & REGISTRASI) -->
+    <section id="auth-view" class="hidden min-h-screen flex items-center justify-center p-4 bg-slate-900">
+        <div class="bg-white w-full max-w-md rounded-3xl shadow-2xl p-8 space-y-5">
+            <div class="flex items-center justify-between">
+                <button type="button" onclick="App.showPublicDashboard()" class="text-xs font-bold text-slate-500 hover:text-blue-600 flex items-center gap-1.5 transition">
+                    <i class="fa-solid fa-arrow-left"></i> Kembali ke Dashboard
+                </button>
+                <span class="text-[11px] font-bold text-blue-600 bg-blue-50 px-2.5 py-1 rounded-full">Nusantara Drive</span>
+            </div>
+
+            <div class="text-center">
+                <h2 class="text-2xl font-extrabold text-slate-900">Nusantara Drive</h2>
+                <p class="text-xs text-slate-500 mt-1" id="auth-subtitle">Masuk atau daftar akun sebelum melakukan penyewaan mobil</p>
+            </div>
+
+            <div id="auth-pending-notice" class="hidden bg-blue-50 border border-blue-200 text-blue-800 rounded-2xl p-3 text-xs font-semibold text-center"></div>
+
+            <div class="grid grid-cols-2 bg-slate-100 p-1 rounded-xl gap-1">
+                <button id="tab-login" onclick="App.switchTab('login')" class="py-2 text-xs sm:text-sm font-bold rounded-lg bg-white text-blue-600 shadow-sm">Masuk</button>
+                <button id="tab-register" onclick="App.switchTab('register')" class="py-2 text-xs sm:text-sm font-bold rounded-lg text-slate-500">Registrasi</button>
             </div>
 
             <form id="form-login" onsubmit="App.login(event)" class="space-y-4">
-                <input type="email" id="login-email" required placeholder="Email (admin@rental.com / maul@user.com)" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm">
-                <input type="password" id="login-password" required placeholder="Password (default demo: password)" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm">
-                <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-xl">Masuk Aplikasi</button>
+                <div>
+                    <label class="text-xs font-bold text-slate-500 block mb-1">Email Akun</label>
+                    <input type="email" id="login-email" required placeholder="Email (contoh: nama@gmail.com)" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm">
+                </div>
+                <div>
+                    <div class="flex justify-between items-center mb-1">
+                        <label class="text-xs font-bold text-slate-500">Kata Sandi</label>
+                        <button type="button" onclick="App.showForgotView()" class="text-xs font-bold text-blue-600 hover:underline">Lupa Kata Sandi?</button>
+                    </div>
+                    <input type="password" id="login-password" required placeholder="Masukkan kata sandi" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm">
+                </div>
+                <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-xl transition">Masuk Aplikasi</button>
             </form>
 
-            <form id="form-register" onsubmit="App.register(event)" class="hidden space-y-4">
+            <form id="form-register" onsubmit="App.register(event)" class="hidden space-y-3.5">
                 <input type="text" id="reg-name" required placeholder="Nama Lengkap" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm">
                 <input type="tel" id="reg-phone" required placeholder="Nomor WhatsApp" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm">
-                <input type="email" id="reg-email" required placeholder="Email Aktif" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm">
-                <input type="password" id="reg-password" required placeholder="Buat Kata Sandi" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm">
-                <button type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 rounded-xl">Daftar & Buat Kartu Member</button>
+                <input type="email" id="reg-email" required placeholder="Email Aktif (disarankan Gmail untuk fitur OTP)" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm">
+                <input type="password" id="reg-password" required minlength="6" placeholder="Buat Kata Sandi (minimal 6 karakter)" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm">
+                <button type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 rounded-xl transition">Daftar &amp; Buat Kartu Member</button>
             </form>
+        </div>
+    </section>
+
+    <!-- MENU TERPISAH: LUPA KATA SANDI (OTP GMAIL) -->
+    <section id="forgot-view" class="hidden min-h-screen flex items-center justify-center p-4 bg-slate-900">
+        <div class="bg-white w-full max-w-md rounded-3xl shadow-2xl p-8 space-y-5">
+            <div class="flex items-center justify-between">
+                <button type="button" onclick="App.showAuthView('login')" class="text-xs font-bold text-slate-500 hover:text-blue-600 flex items-center gap-1.5 transition">
+                    <i class="fa-solid fa-arrow-left"></i> Kembali ke Login
+                </button>
+                <button type="button" onclick="App.showPublicDashboard()" class="text-[11px] font-bold text-slate-500 hover:text-blue-600 bg-slate-100 px-2.5 py-1 rounded-full transition">
+                    Dashboard
+                </button>
+            </div>
+
+            <div class="text-center space-y-1">
+                <div class="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto mb-2 border border-amber-200">
+                    <i class="fa-solid fa-key text-xl"></i>
+                </div>
+                <h2 class="text-2xl font-extrabold text-slate-900">Lupa Kata Sandi</h2>
+                <p class="text-xs text-slate-500">Reset kata sandi akun menggunakan kode OTP ke Gmail terdaftar</p>
+            </div>
+
+            <div id="forgot-notice" class="hidden bg-blue-50 border border-blue-200 text-blue-800 rounded-2xl p-3 text-xs font-semibold text-center"></div>
+
+            <!-- PANEL LUPA SANDI OTP GMAIL -->
+            <div id="forgot-panel" class="space-y-4">
+                <div class="flex items-center justify-between text-[11px] font-bold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                    <span id="forgot-step-badge-1" class="text-blue-600">1. Email Gmail</span>
+                    <span class="text-slate-300">→</span>
+                    <span id="forgot-step-badge-2" class="text-slate-400">2. Kode OTP</span>
+                    <span class="text-slate-300">→</span>
+                    <span id="forgot-step-badge-3" class="text-slate-400">3. Sandi Baru</span>
+                </div>
+
+                <div id="forgot-feedback" class="hidden rounded-xl p-3 text-xs font-semibold"></div>
+
+                <!-- STEP 1: KIRIM OTP KE GMAIL -->
+                <form id="form-forgot-request" onsubmit="App.requestPasswordOtp(event)" class="space-y-3.5">
+                    <p class="text-xs text-slate-600 leading-relaxed">
+                        Masukkan alamat <strong>Gmail</strong> yang terdaftar pada akun Anda. Sistem akan mengirimkan kode OTP 6 digit untuk mereset kata sandi.
+                    </p>
+                    <div>
+                        <label class="text-xs font-bold text-slate-500 block mb-1">Email Terdaftar</label>
+                        <input type="email" id="forgot-email" required placeholder="contoh@gmail.com" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm">
+                    </div>
+                    <button type="submit" id="btn-forgot-send" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-xl transition">
+                        <i class="fa-solid fa-paper-plane mr-1.5"></i> Kirim Kode OTP ke Gmail
+                    </button>
+                </form>
+
+                <!-- STEP 2: VERIFIKASI OTP 6 DIGIT -->
+                <form id="form-forgot-verify" onsubmit="App.verifyPasswordOtp(event)" class="hidden space-y-3.5">
+                    <div class="bg-blue-50 border border-blue-100 rounded-xl p-3 text-xs text-blue-900">
+                        Kode OTP telah dikirim ke <strong id="forgot-target-email" class="font-mono"></strong>. Periksa kotak masuk atau folder Spam Gmail Anda.
+                    </div>
+                    <div>
+                        <label class="text-xs font-bold text-slate-500 block mb-1">Kode OTP (6 Digit)</label>
+                        <input type="text" id="forgot-otp" required maxlength="6" inputmode="numeric" pattern="\d{6}" placeholder="000000" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-center font-mono text-xl font-extrabold tracking-[0.4em]">
+                    </div>
+                    <button type="submit" id="btn-forgot-verify" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-xl transition">
+                        <i class="fa-solid fa-shield-check mr-1.5"></i> Verifikasi Kode OTP
+                    </button>
+                    <div class="flex items-center justify-between text-xs pt-1">
+                        <button type="button" onclick="App.resetForgotFlow()" class="text-slate-500 hover:text-slate-800 font-semibold">
+                            <i class="fa-solid fa-pen mr-1"></i> Ganti Email
+                        </button>
+                        <button type="button" id="btn-forgot-resend" onclick="App.resendPasswordOtp()" class="text-blue-600 hover:underline font-bold disabled:text-slate-400 disabled:no-underline">
+                            Kirim Ulang OTP
+                        </button>
+                    </div>
+                </form>
+
+                <!-- STEP 3: BUAT KATA SANDI BARU -->
+                <form id="form-forgot-reset" onsubmit="App.resetPasswordWithOtp(event)" class="hidden space-y-3.5">
+                    <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs text-emerald-800 font-semibold">
+                        <i class="fa-solid fa-circle-check mr-1"></i> OTP terverifikasi! Silakan buat kata sandi baru Anda.
+                    </div>
+                    <div>
+                        <label class="text-xs font-bold text-slate-500 block mb-1">Kata Sandi Baru (Minimal 6 Karakter)</label>
+                        <input type="password" id="forgot-new-password" required minlength="6" placeholder="Masukkan kata sandi baru" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm">
+                    </div>
+                    <div>
+                        <label class="text-xs font-bold text-slate-500 block mb-1">Konfirmasi Kata Sandi Baru</label>
+                        <input type="password" id="forgot-confirm-password" required minlength="6" placeholder="Ketik ulang kata sandi baru" class="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm">
+                    </div>
+                    <button type="submit" id="btn-forgot-save" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 rounded-xl transition">
+                        <i class="fa-solid fa-key mr-1.5"></i> Simpan Kata Sandi Baru
+                    </button>
+                </form>
+            </div>
+
+            <div class="border-t border-slate-100 pt-4 text-center text-xs text-slate-500">
+                Sudah ingat kata sandi?
+                <button type="button" onclick="App.showAuthView('login')" class="text-blue-600 font-bold hover:underline ml-1">Masuk di sini</button>
+            </div>
         </div>
     </section>
 
@@ -167,6 +429,49 @@
                     <i class="fa-solid fa-floppy-disk mr-1"></i> Simpan Denda
                 </button>
             </form>
+        </div>
+
+        <!-- Pengaturan SMTP Gmail untuk OTP Lupa Sandi -->
+        <div class="bg-blue-50/70 rounded-3xl p-5 border border-blue-200 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <h2 class="text-sm sm:text-base font-extrabold text-slate-900">
+                        <i class="fa-solid fa-envelope-circle-check text-blue-600 mr-1.5"></i> Pengaturan SMTP Gmail (OTP Lupa Sandi)
+                    </h2>
+                    <p class="text-xs text-slate-600 mt-0.5">
+                        Hubungkan akun Gmail dengan <strong>Google App Password (16 digit)</strong> agar menu Lupa Sandi dapat mengirim kode OTP ke Gmail pengguna secara otomatis.
+                    </p>
+                </div>
+                <span id="admin-smtp-status" class="text-xs font-extrabold px-3 py-1 rounded-full bg-slate-200 text-slate-700">Belum Dikonfigurasi</span>
+            </div>
+            <form onsubmit="App.saveSmtpSettings(event)" class="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+                <div>
+                    <label class="text-[11px] font-bold text-slate-600 block mb-1">Email Gmail Pengirim</label>
+                    <input type="email" id="admin-smtp-email" required value="maulanasulthontijan@gmail.com" placeholder="maulanasulthontijan@gmail.com" class="w-full px-3.5 py-2.5 rounded-xl border border-blue-200 bg-white text-xs sm:text-sm">
+                </div>
+                <div>
+                    <label class="text-[11px] font-bold text-slate-600 block mb-1">Nama Pengirim</label>
+                    <input type="text" id="admin-smtp-from-name" required value="Nusantara Drive" placeholder="Nusantara Drive" class="w-full px-3.5 py-2.5 rounded-xl border border-blue-200 bg-white text-xs sm:text-sm">
+                </div>
+                <div>
+                    <label class="text-[11px] font-bold text-slate-600 block mb-1">Google App Password (16 Digit)</label>
+                    <input type="password" id="admin-smtp-app-password" placeholder="xxxx xxxx xxxx xxxx (kosongkan jika tidak diubah)" class="w-full px-3.5 py-2.5 rounded-xl border border-blue-200 bg-white text-xs sm:text-sm font-mono">
+                </div>
+                <button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold px-4 py-2.5 rounded-xl shadow transition">
+                    <i class="fa-solid fa-floppy-disk mr-1"></i> Simpan SMTP
+                </button>
+            </form>
+            <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-blue-200/70">
+                <p class="text-[11px] text-slate-600">
+                    Tips: Aktifkan <em>2-Step Verification</em> di Akun Google → buat <em>App Password</em> (Mail) → tempelkan 16 digit sandi tersebut di atas.
+                </p>
+                <div class="flex items-center gap-2">
+                    <input type="email" id="admin-smtp-test-email" placeholder="maulanasulthontijan@gmail.com" class="px-3 py-1.5 rounded-xl border border-blue-200 bg-white text-xs w-48 sm:w-56">
+                    <button type="button" onclick="App.testSmtpSettings()" class="bg-white hover:bg-blue-600 text-blue-700 hover:text-white border border-blue-300 text-xs font-bold px-3.5 py-1.5 rounded-xl transition">
+                        <i class="fa-solid fa-paper-plane mr-1"></i> Tes Kirim OTP
+                    </button>
+                </div>
+            </div>
         </div>
 
         <!-- Tabel CRUD Armada & Atur Harga -->
@@ -554,6 +859,11 @@
                     <input type="password" id="confirm-password" required minlength="6" placeholder="Ketik ulang password baru" class="w-full px-4 py-2.5 rounded-xl border text-sm">
                 </div>
                 <button type="submit" class="w-full bg-slate-900 hover:bg-blue-600 text-white font-bold py-3 rounded-xl transition">Simpan Password Baru</button>
+                <div class="text-center pt-1">
+                    <button type="button" onclick="App.goToForgotFromModal()" class="text-xs font-bold text-blue-600 hover:underline">
+                        Lupa password lama? Reset via OTP Gmail
+                    </button>
+                </div>
             </form>
         </div>
     </div>

@@ -1,6 +1,27 @@
 <?php
 header('Content-Type: application/json');
 require_once '../config/koneksi.php';
+require_once '../config/mail.php';
+
+function jsonError(string $message, array $extra = []): void {
+    echo json_encode(array_merge(['status' => 'error', 'message' => $message], $extra));
+    exit;
+}
+
+function requireAuth(): array {
+    if (empty($_SESSION['user']['id'])) {
+        jsonError('Sesi login telah berakhir, silakan masuk kembali.');
+    }
+    return $_SESSION['user'];
+}
+
+function requireAdmin(): array {
+    $user = requireAuth();
+    if (($user['role'] ?? '') !== 'admin') {
+        jsonError('Akses ditolak. Fitur ini khusus Administrator.');
+    }
+    return $user;
+}
 
 function ensureSchemaUpgrades(PDO $pdo): void {
     $col = $pdo->query("SHOW COLUMNS FROM cars LIKE 'deskripsi'")->fetch();
@@ -92,6 +113,21 @@ function ensureSchemaUpgrades(PDO $pdo): void {
 
     $pdo->exec("CREATE TABLE IF NOT EXISTS settings (setting_key VARCHAR(50) PRIMARY KEY, setting_value VARCHAR(255) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci");
     $pdo->exec("INSERT IGNORE INTO settings (setting_key, setting_value) VALUES ('late_fee_percent', '10')");
+    $pdo->exec("INSERT IGNORE INTO settings (setting_key, setting_value) VALUES ('smtp_email', 'maulanasulthontijan@gmail.com')");
+    $pdo->exec("INSERT IGNORE INTO settings (setting_key, setting_value) VALUES ('smtp_from_name', 'Nusantara Drive')");
+
+    $pdo->exec("CREATE TABLE IF NOT EXISTS password_reset_otps (
+        id INT(11) AUTO_INCREMENT PRIMARY KEY,
+        user_id INT(11) NOT NULL,
+        email VARCHAR(100) NOT NULL,
+        otp_hash VARCHAR(255) NOT NULL,
+        attempts INT(11) DEFAULT 0,
+        is_used TINYINT(1) DEFAULT 0,
+        expires_at DATETIME NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        KEY idx_otp_email (email, is_used),
+        CONSTRAINT fk_password_reset_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci");
 }
 
 function getLateFeePercent(PDO $pdo): float {
@@ -99,6 +135,32 @@ function getLateFeePercent(PDO $pdo): float {
     $stmt->execute();
     $val = $stmt->fetchColumn();
     return $val !== false ? max(0.0, (float)$val) : 10.0;
+}
+
+function getPublicFleetStats(PDO $pdo, array $cars): array {
+    $total = count($cars);
+    $ready = 0;
+    $rented = 0;
+    $minPrice = null;
+    foreach ($cars as $car) {
+        if (($car['status'] ?? '') === 'ready') {
+            $ready++;
+        } else {
+            $rented++;
+        }
+        $price = (int)($car['harga_per_hari'] ?? 0);
+        if ($minPrice === null || $price < $minPrice) {
+            $minPrice = $price;
+        }
+    }
+    $completedCount = (int)$pdo->query("SELECT COUNT(*) FROM rentals WHERE status = 'completed'")->fetchColumn();
+    return [
+        'total_cars' => $total,
+        'ready_cars' => $ready,
+        'rented_cars' => $rented,
+        'completed_rentals' => $completedCount,
+        'min_price' => $minPrice ?? 0,
+    ];
 }
 
 ensureSchemaUpgrades($pdo);
@@ -115,28 +177,46 @@ switch ($action) {
         $pass = $input['password'] ?? '';
 
         if (!$nama || !$email || !$no_hp || !$pass) {
-            echo json_encode(['status' => 'error', 'message' => 'Semua kolom wajib diisi!']);
-            exit;
+            jsonError('Semua kolom wajib diisi!');
+        }
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            jsonError('Format alamat email tidak valid!');
+        }
+        if (strlen($pass) < 6) {
+            jsonError('Kata sandi minimal 6 karakter!');
         }
 
         $cek = $pdo->prepare("SELECT id FROM users WHERE email = ?");
         $cek->execute([$email]);
         if ($cek->fetch()) {
-            echo json_encode(['status' => 'error', 'message' => 'Email sudah terdaftar!']);
-            exit;
+            jsonError('Email sudah terdaftar!');
         }
 
-        $member_id = 'ND-2026-' . rand(1000, 9999);
+        $member_id = '';
+        $checkMemberStmt = $pdo->prepare("SELECT id FROM users WHERE member_id = ?");
+        for ($i = 0; $i < 10; $i++) {
+            $candidate = 'ND-' . date('Y') . '-' . random_int(1000, 9999);
+            $checkMemberStmt->execute([$candidate]);
+            if (!$checkMemberStmt->fetch()) {
+                $member_id = $candidate;
+                break;
+            }
+        }
+        if ($member_id === '') {
+            $member_id = 'ND-' . date('Y') . '-' . strtoupper(bin2hex(random_bytes(3)));
+        }
+
         $hashed = password_hash($pass, PASSWORD_BCRYPT);
 
         $stmt = $pdo->prepare("INSERT INTO users (nama, email, no_hp, password, role, member_id) VALUES (?, ?, ?, ?, 'user', ?)");
         $stmt->execute([$nama, $email, $no_hp, $hashed, $member_id]);
 
-        $userId = $pdo->lastInsertId();
+        $userId = (int)$pdo->lastInsertId();
         $_SESSION['user'] = [
             'id' => $userId,
             'nama' => $nama,
             'email' => $email,
+            'no_hp' => $no_hp,
             'role' => 'user',
             'member_id' => $member_id,
             'promo_claimed' => 0,
@@ -151,13 +231,16 @@ switch ($action) {
         $email = strtolower(trim($input['email'] ?? ''));
         $pass = $input['password'] ?? '';
 
+        if (!$email || !$pass) {
+            jsonError('Email dan kata sandi wajib diisi!');
+        }
+
         $stmt = $pdo->prepare("SELECT * FROM users WHERE email = ?");
         $stmt->execute([$email]);
         $user = $stmt->fetch();
 
         if (!$user || !password_verify($pass, $user['password'])) {
-            echo json_encode(['status' => 'error', 'message' => 'Email atau kata sandi salah!']);
-            exit;
+            jsonError('Email atau kata sandi salah!');
         }
 
         unset($user['password']);
@@ -173,49 +256,242 @@ switch ($action) {
 
     // 4. UBAH PASSWORD MANDIRI (ADMIN & USER)
     case 'change_password':
-        if (!isset($_SESSION['user'])) {
-            echo json_encode(['status' => 'error', 'message' => 'Sesi tidak valid.']);
-            exit;
-        }
-        $oldPass = $input['old_password'] ?? '';
-        $newPass = $input['new_password'] ?? '';
+        $sessionUser = requireAuth();
+        $oldPass = (string)($input['old_password'] ?? '');
+        $newPass = (string)($input['new_password'] ?? '');
+        $confirmPass = (string)($input['confirm_password'] ?? '');
 
         if (strlen($newPass) < 6) {
-            echo json_encode(['status' => 'error', 'message' => 'Password baru minimal 6 karakter!']);
-            exit;
+            jsonError('Password baru minimal 6 karakter!');
+        }
+        if ($confirmPass !== '' && $newPass !== $confirmPass) {
+            jsonError('Konfirmasi password baru tidak cocok!');
         }
 
         $stmt = $pdo->prepare("SELECT password FROM users WHERE id = ?");
-        $stmt->execute([$_SESSION['user']['id']]);
+        $stmt->execute([$sessionUser['id']]);
         $row = $stmt->fetch();
 
         if (!$row || !password_verify($oldPass, $row['password'])) {
-            echo json_encode(['status' => 'error', 'message' => 'Password lama tidak sesuai!']);
-            exit;
+            jsonError('Password lama tidak sesuai!');
         }
 
         $newHashed = password_hash($newPass, PASSWORD_BCRYPT);
         $upd = $pdo->prepare("UPDATE users SET password = ? WHERE id = ?");
-        $upd->execute([$newHashed, $_SESSION['user']['id']]);
+        $upd->execute([$newHashed, $sessionUser['id']]);
 
-        echo json_encode(['status' => 'success', 'message' => 'Password Anda berhasil diperbarui!']);
+        $verifyUpd = $pdo->prepare("SELECT password FROM users WHERE id = ?");
+        $verifyUpd->execute([$sessionUser['id']]);
+        $updatedRow = $verifyUpd->fetch();
+        if (!$updatedRow || !password_verify($newPass, $updatedRow['password'])) {
+            jsonError('Gagal menyimpan password baru ke database MySQL.');
+        }
+
+        echo json_encode(['status' => 'success', 'message' => 'Password Anda berhasil diperbarui di database!']);
         break;
 
-    // 5. AMBIL DATA DASHBOARD
+    // 4B. LUPA SANDI - KIRIM OTP KE GMAIL TERDAFTAR
+    case 'request_password_otp':
+        $email = strtolower(trim($input['email'] ?? ''));
+        if (!$email || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            jsonError('Masukkan alamat email Gmail yang valid!');
+        }
+
+        $uStmt = $pdo->prepare("SELECT id, nama, email FROM users WHERE email = ?");
+        $uStmt->execute([$email]);
+        $user = $uStmt->fetch();
+
+        if (!$user) {
+            jsonError('Email tersebut belum terdaftar pada akun Nusantara Drive!');
+        }
+
+        // Batasi permintaan berulang maksimal setiap 60 detik
+        $rateStmt = $pdo->prepare("SELECT created_at FROM password_reset_otps WHERE user_id = ? AND is_used = 0 AND created_at > DATE_SUB(NOW(), INTERVAL 60 SECOND) ORDER BY id DESC LIMIT 1");
+        $rateStmt->execute([$user['id']]);
+        if ($rateStmt->fetch()) {
+            jsonError('Kode OTP baru saja dikirim. Harap tunggu 60 detik sebelum meminta ulang OTP.');
+        }
+
+        $otpCode = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+        $otpHash = password_hash($otpCode, PASSWORD_BCRYPT);
+
+        $pdo->prepare("UPDATE password_reset_otps SET is_used = 1 WHERE user_id = ? AND is_used = 0")->execute([$user['id']]);
+
+        $ins = $pdo->prepare("INSERT INTO password_reset_otps (user_id, email, otp_hash, attempts, is_used, expires_at) VALUES (?, ?, ?, 0, 0, DATE_ADD(NOW(), INTERVAL 10 MINUTE))");
+        $ins->execute([$user['id'], $user['email'], $otpHash]);
+        $otpId = (int)$pdo->lastInsertId();
+
+        $smtpConfig = getGmailSmtpConfig($pdo);
+        $mailRes = sendGmailOtpEmail($user['email'], $user['nama'], $otpCode, $smtpConfig);
+
+        if (!$mailRes['success']) {
+            $pdo->prepare("DELETE FROM password_reset_otps WHERE id = ?")->execute([$otpId]);
+            jsonError($mailRes['error']);
+        }
+
+        unset($_SESSION['password_reset']);
+        echo json_encode([
+            'status' => 'success',
+            'message' => "Kode OTP 6 digit telah dikirim ke email {$user['email']}. Silakan periksa Kotak Masuk atau folder Spam Gmail Anda (berlaku 10 menit)."
+        ]);
+        break;
+
+    // 4C. LUPA SANDI - VERIFIKASI KODE OTP
+    case 'verify_password_otp':
+        $email = strtolower(trim($input['email'] ?? ''));
+        $otp = preg_replace('/\s+/', '', trim((string)($input['otp'] ?? '')));
+
+        if (!$email || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            jsonError('Alamat email tidak valid!');
+        }
+        if (!preg_match('/^\d{6}$/', $otp)) {
+            jsonError('Kode OTP wajib berupa 6 digit angka!');
+        }
+
+        $stmt = $pdo->prepare("SELECT * FROM password_reset_otps WHERE email = ? AND is_used = 0 ORDER BY id DESC LIMIT 1");
+        $stmt->execute([$email]);
+        $otpRow = $stmt->fetch();
+
+        if (!$otpRow) {
+            jsonError('Kode OTP tidak ditemukan atau sudah digunakan. Silakan minta kode OTP baru.');
+        }
+
+        if (strtotime($otpRow['expires_at']) < time()) {
+            $pdo->prepare("UPDATE password_reset_otps SET is_used = 1 WHERE id = ?")->execute([$otpRow['id']]);
+            jsonError('Kode OTP sudah kedaluwarsa (lebih dari 10 menit). Silakan kirim ulang OTP.');
+        }
+
+        if ((int)$otpRow['attempts'] >= 5) {
+            $pdo->prepare("UPDATE password_reset_otps SET is_used = 1 WHERE id = ?")->execute([$otpRow['id']]);
+            jsonError('Terlalu banyak percobaan OTP salah. Silakan minta kode OTP baru.');
+        }
+
+        if (!password_verify($otp, $otpRow['otp_hash'])) {
+            $newAttempts = (int)$otpRow['attempts'] + 1;
+            $pdo->prepare("UPDATE password_reset_otps SET attempts = ? WHERE id = ?")->execute([$newAttempts, $otpRow['id']]);
+            $sisa = max(0, 5 - $newAttempts);
+            if ($sisa === 0) {
+                $pdo->prepare("UPDATE password_reset_otps SET is_used = 1 WHERE id = ?")->execute([$otpRow['id']]);
+                jsonError('Kode OTP salah 5 kali dan dinonaktifkan. Silakan minta OTP baru.');
+            }
+            jsonError("Kode OTP tidak sesuai! Sisa percobaan: {$sisa} kali.");
+        }
+
+        $_SESSION['password_reset'] = [
+            'otp_id' => (int)$otpRow['id'],
+            'user_id' => (int)$otpRow['user_id'],
+            'email' => $otpRow['email'],
+            'verified_at' => time()
+        ];
+
+        echo json_encode([
+            'status' => 'success',
+            'message' => 'Kode OTP terverifikasi! Silakan masukkan kata sandi baru Anda.'
+        ]);
+        break;
+
+    // 4D. LUPA SANDI - SIMPAN KATA SANDI BARU SETELAH OTP TERVERIFIKASI
+    case 'reset_password_with_otp':
+        $email = strtolower(trim($input['email'] ?? ''));
+        $otp = preg_replace('/\s+/', '', trim((string)($input['otp'] ?? '')));
+        $newPass = (string)($input['new_password'] ?? '');
+        $confirmPass = (string)($input['confirm_password'] ?? '');
+
+        if (!$email || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            jsonError('Alamat email tidak valid!');
+        }
+        if (strlen($newPass) < 6) {
+            jsonError('Kata sandi baru minimal 6 karakter!');
+        }
+        if ($confirmPass !== '' && $newPass !== $confirmPass) {
+            jsonError('Konfirmasi kata sandi baru tidak cocok!');
+        }
+
+        $sessionReset = $_SESSION['password_reset'] ?? null;
+        $otpRow = null;
+
+        if ($sessionReset && ($sessionReset['email'] ?? '') === $email && (time() - (int)$sessionReset['verified_at']) <= 900) {
+            $stmt = $pdo->prepare("SELECT * FROM password_reset_otps WHERE id = ? AND email = ? AND is_used = 0");
+            $stmt->execute([$sessionReset['otp_id'], $email]);
+            $candidate = $stmt->fetch();
+            if ($candidate && strtotime($candidate['expires_at']) >= time()) {
+                $otpRow = $candidate;
+            }
+        }
+
+        if (!$otpRow && preg_match('/^\d{6}$/', $otp)) {
+            $stmt = $pdo->prepare("SELECT * FROM password_reset_otps WHERE email = ? AND is_used = 0 ORDER BY id DESC LIMIT 1");
+            $stmt->execute([$email]);
+            $candidate = $stmt->fetch();
+            if ($candidate && strtotime($candidate['expires_at']) >= time() && (int)$candidate['attempts'] < 5 && password_verify($otp, $candidate['otp_hash'])) {
+                $otpRow = $candidate;
+            }
+        }
+
+        if (!$otpRow) {
+            jsonError('Verifikasi OTP tidak valid atau sudah kedaluwarsa. Silakan ulangi proses OTP.');
+        }
+
+        $pdo->beginTransaction();
+        try {
+            $hashed = password_hash($newPass, PASSWORD_BCRYPT);
+            $updUser = $pdo->prepare("UPDATE users SET password = ? WHERE id = ?");
+            $updUser->execute([$hashed, $otpRow['user_id']]);
+
+            $verifyUser = $pdo->prepare("SELECT password FROM users WHERE id = ?");
+            $verifyUser->execute([$otpRow['user_id']]);
+            $savedUser = $verifyUser->fetch();
+            if (!$savedUser || !password_verify($newPass, $savedUser['password'])) {
+                throw new Exception('Password tidak tersimpan di MySQL.');
+            }
+
+            $pdo->prepare("UPDATE password_reset_otps SET is_used = 1 WHERE user_id = ?")->execute([$otpRow['user_id']]);
+            $pdo->commit();
+        } catch (Exception $e) {
+            $pdo->rollBack();
+            jsonError('Gagal menyimpan kata sandi baru ke database.');
+        }
+
+        unset($_SESSION['password_reset']);
+        echo json_encode([
+            'status' => 'success',
+            'message' => 'Kata sandi berhasil direset dan diperbarui di database! Silakan masuk menggunakan kata sandi baru Anda.'
+        ]);
+        break;
+
+    // 5. AMBIL DATA DASHBOARD (PUBLIC & AUTHENTICATED)
     case 'get_state':
-        if (!isset($_SESSION['user'])) {
-            echo json_encode(['status' => 'unauthenticated']);
+        $cars = $pdo->query("SELECT * FROM cars ORDER BY id ASC")->fetchAll();
+        $publicStats = getPublicFleetStats($pdo, $cars);
+
+        if (empty($_SESSION['user']['id'])) {
+            echo json_encode([
+                'status' => 'unauthenticated',
+                'cars' => $cars,
+                'public_stats' => $publicStats
+            ]);
             exit;
         }
 
         $uStmt = $pdo->prepare("SELECT id, nama, email, no_hp, no_ktp, no_sim, alamat, foto_ktp, foto_sim, role, member_id, promo_claimed, promo_used FROM users WHERE id = ?");
         $uStmt->execute([$_SESSION['user']['id']]);
-        $_SESSION['user'] = $uStmt->fetch();
+        $freshUser = $uStmt->fetch();
 
-        $cars = $pdo->query("SELECT * FROM cars ORDER BY id ASC")->fetchAll();
+        if (!$freshUser) {
+            unset($_SESSION['user']);
+            echo json_encode([
+                'status' => 'unauthenticated',
+                'cars' => $cars,
+                'public_stats' => $publicStats
+            ]);
+            exit;
+        }
+
+        $_SESSION['user'] = $freshUser;
         $lateFeePercent = getLateFeePercent($pdo);
+        $extra = [];
 
-        if ($_SESSION['user']['role'] === 'admin') {
+        if ($freshUser['role'] === 'admin') {
             $rentals = $pdo->query("
                 SELECT r.*, u.nama AS user_name, u.member_id, u.no_hp, u.no_ktp, u.no_sim, u.alamat, u.foto_ktp, u.foto_sim, c.nama_mobil, c.kategori, c.transmisi, c.kapasitas, c.harga_per_hari
                 FROM rentals r 
@@ -223,6 +499,13 @@ switch ($action) {
                 JOIN cars c ON r.car_id = c.id 
                 ORDER BY COALESCE(r.waktu_keluar, r.waktu_perjanjian) DESC, r.id DESC
             ")->fetchAll();
+
+            $smtpCfg = getGmailSmtpConfig($pdo);
+            $extra['smtp_settings'] = [
+                'email' => $smtpCfg['email'],
+                'from_name' => $smtpCfg['from_name'],
+                'configured' => ($smtpCfg['email'] !== '' && $smtpCfg['app_password'] !== '')
+            ];
         } else {
             $rStmt = $pdo->prepare("
                 SELECT r.*, c.nama_mobil, c.kategori, c.transmisi, c.kapasitas, c.harga_per_hari
@@ -231,43 +514,40 @@ switch ($action) {
                 WHERE r.user_id = ? 
                 ORDER BY COALESCE(r.waktu_keluar, r.waktu_perjanjian) DESC, r.id DESC
             ");
-            $rStmt->execute([$_SESSION['user']['id']]);
+            $rStmt->execute([$freshUser['id']]);
             $rentals = $rStmt->fetchAll();
         }
 
-        echo json_encode([
+        echo json_encode(array_merge([
             'status' => 'authenticated',
-            'user' => $_SESSION['user'],
+            'user' => $freshUser,
             'cars' => $cars,
             'rentals' => $rentals,
+            'public_stats' => $publicStats,
             'settings' => [
                 'late_fee_percent' => $lateFeePercent
             ]
-        ]);
+        ], $extra));
         break;
 
     // 6. KLAIM PROMO KARTU MEMBER (15%, SEKALI PAKAI)
     case 'claim_promo':
-        if (!isset($_SESSION['user'])) exit;
+        $sessionUser = requireAuth();
         $uCheck = $pdo->prepare("SELECT promo_claimed, promo_used FROM users WHERE id = ?");
-        $uCheck->execute([$_SESSION['user']['id']]);
+        $uCheck->execute([$sessionUser['id']]);
         $uRow = $uCheck->fetch();
         if ($uRow && (int)$uRow['promo_used'] === 1) {
-            echo json_encode(['status' => 'error', 'message' => 'Voucher promo pengguna baru hanya berlaku 1 kali dan sudah terpakai!']);
-            exit;
+            jsonError('Voucher promo pengguna baru hanya berlaku 1 kali dan sudah terpakai!');
         }
         $stmt = $pdo->prepare("UPDATE users SET promo_claimed = 1 WHERE id = ?");
-        $stmt->execute([$_SESSION['user']['id']]);
+        $stmt->execute([$sessionUser['id']]);
         $_SESSION['user']['promo_claimed'] = 1;
         echo json_encode(['status' => 'success', 'message' => 'Promo Diskon 15% (1x pakai) berhasil diklaim!']);
         break;
 
     // 6B. SIMPAN DATA PELENGKAPAN KTP, SIM & ALAMAT USER
     case 'save_documents':
-        if (!isset($_SESSION['user'])) {
-            echo json_encode(['status' => 'error', 'message' => 'Sesi tidak valid.']);
-            exit;
-        }
+        $sessionUser = requireAuth();
 
         $noKtp = preg_replace('/\s+/', '', trim($_POST['no_ktp'] ?? ''));
         $noSim = trim($_POST['no_sim'] ?? '');
@@ -349,7 +629,7 @@ switch ($action) {
 
     // 7. PROSES SEWA MOBIL & SURAT PERJANJIAN
     case 'rent_car':
-        if (!isset($_SESSION['user'])) exit;
+        $sessionUser = requireAuth();
         $carId = $input['car_id'] ?? '';
         $days = max(1, (int)($input['days'] ?? 1));
         $usePromo = (bool)($input['use_promo'] ?? false);
@@ -429,10 +709,7 @@ switch ($action) {
 
     // 7B. USER: UPLOAD BUKTI PEMBAYARAN QRIS / TRANSFER
     case 'upload_payment_proof':
-        if (!isset($_SESSION['user'])) {
-            echo json_encode(['status' => 'error', 'message' => 'Sesi tidak valid.']);
-            exit;
-        }
+        $sessionUser = requireAuth();
         $rentalId = trim($_POST['rental_id'] ?? '');
         $rStmt = $pdo->prepare("SELECT * FROM rentals WHERE id = ? AND user_id = ?");
         $rStmt->execute([$rentalId, $_SESSION['user']['id']]);
@@ -482,10 +759,7 @@ switch ($action) {
 
     // 7C. ADMIN: ACC ATAU TOLAK BUKTI PEMBAYARAN / PESANAN
     case 'admin_verify_payment':
-        if (($_SESSION['user']['role'] ?? '') !== 'admin') {
-            echo json_encode(['status' => 'error', 'message' => 'Akses ditolak.']);
-            exit;
-        }
+        requireAdmin();
         $rentalId = trim($input['rental_id'] ?? '');
         $decision = trim($input['decision'] ?? '');
         $reason = trim($input['reason'] ?? '');
@@ -528,7 +802,7 @@ switch ($action) {
 
     // 7D. USER: BATALKAN PESANAN (SEBELUM UNIT AKTIF KELUAR)
     case 'cancel_rental':
-        if (!isset($_SESSION['user'])) exit;
+        $sessionUser = requireAuth();
         $rentalId = trim($input['rental_id'] ?? '');
 
         $pdo->beginTransaction();
@@ -566,20 +840,18 @@ switch ($action) {
 
     // 7E. USER: KONFIRMASI MOBIL SUDAH DIKEMBALIKAN
     case 'user_confirm_return':
-        if (!isset($_SESSION['user'])) exit;
+        $sessionUser = requireAuth();
         $rentalId = trim($input['rental_id'] ?? '');
 
         $rStmt = $pdo->prepare("SELECT * FROM rentals WHERE id = ? AND user_id = ?");
-        $rStmt->execute([$rentalId, $_SESSION['user']['id']]);
+        $rStmt->execute([$rentalId, $sessionUser['id']]);
         $rental = $rStmt->fetch();
 
         if (!$rental) {
-            echo json_encode(['status' => 'error', 'message' => 'Data penyewaan tidak ditemukan!']);
-            exit;
+            jsonError('Data penyewaan tidak ditemukan!');
         }
         if ($rental['status'] !== 'active') {
-            echo json_encode(['status' => 'error', 'message' => 'Hanya penyewaan aktif yang dapat dikonfirmasi pengembaliannya.']);
-            exit;
+            jsonError('Hanya penyewaan aktif yang dapat dikonfirmasi pengembaliannya.');
         }
 
         $pdo->prepare("UPDATE rentals SET status = 'return_requested', waktu_user_kembali = NOW() WHERE id = ?")->execute([$rentalId]);
@@ -588,10 +860,7 @@ switch ($action) {
 
     // 7F. ADMIN: ATUR PERSENTASE DENDA KETERLAMBATAN
     case 'update_late_fee_setting':
-        if (($_SESSION['user']['role'] ?? '') !== 'admin') {
-            echo json_encode(['status' => 'error', 'message' => 'Akses ditolak.']);
-            exit;
-        }
+        requireAdmin();
         $percent = max(0.0, min(1000.0, (float)($input['late_fee_percent'] ?? 10)));
         $stmt = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES ('late_fee_percent', ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)");
         $stmt->execute([(string)$percent]);
@@ -599,9 +868,62 @@ switch ($action) {
         echo json_encode(['status' => 'success', 'message' => "Pengaturan denda keterlambatan berhasil diubah menjadi {$percent}% per hari keterlambatan."]);
         break;
 
+    // 7G. ADMIN: SIMPAN KONFIGURASI SMTP GMAIL UNTUK OTP LUPA SANDI
+    case 'update_smtp_settings':
+        requireAdmin();
+        $smtpEmail = strtolower(trim($input['smtp_email'] ?? ''));
+        $smtpAppPass = preg_replace('/\s+/', '', trim((string)($input['smtp_app_password'] ?? '')));
+        $smtpFromName = trim($input['smtp_from_name'] ?? 'Nusantara Drive');
+
+        if ($smtpEmail === '' || !filter_var($smtpEmail, FILTER_VALIDATE_EMAIL)) {
+            jsonError('Masukkan alamat email Gmail pengirim yang valid!');
+        }
+        if ($smtpFromName === '') {
+            $smtpFromName = 'Nusantara Drive';
+        }
+
+        $upsert = $pdo->prepare("INSERT INTO settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)");
+        $upsert->execute(['smtp_email', $smtpEmail]);
+        $upsert->execute(['smtp_from_name', $smtpFromName]);
+
+        if ($smtpAppPass !== '') {
+            $upsert->execute(['smtp_app_password', $smtpAppPass]);
+        } else {
+            $existing = $pdo->query("SELECT setting_value FROM settings WHERE setting_key = 'smtp_app_password'")->fetchColumn();
+            if (!$existing) {
+                jsonError('Google App Password (16 digit) wajib diisi saat pertama kali mengaktifkan SMTP Gmail!');
+            }
+        }
+
+        echo json_encode(['status' => 'success', 'message' => 'Pengaturan SMTP Gmail untuk OTP berhasil disimpan!']);
+        break;
+
+    // 7H. ADMIN: TES PENGIRIMAN EMAIL OTP GMAIL
+    case 'test_smtp_settings':
+        $adminUser = requireAdmin();
+        $testTarget = strtolower(trim($input['test_email'] ?? ''));
+        $smtpConfig = getGmailSmtpConfig($pdo);
+
+        if ($testTarget === '') {
+            $testTarget = $smtpConfig['email'] ?: $adminUser['email'];
+        }
+        if (!filter_var($testTarget, FILTER_VALIDATE_EMAIL)) {
+            jsonError('Alamat email tujuan tes tidak valid!');
+        }
+
+        $sampleOtp = str_pad((string)random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+        $res = sendGmailOtpEmail($testTarget, $adminUser['nama'] ?? 'Admin', $sampleOtp, $smtpConfig);
+
+        if (!$res['success']) {
+            jsonError($res['error']);
+        }
+
+        echo json_encode(['status' => 'success', 'message' => "Email uji coba OTP berhasil dikirim ke {$testTarget}! Periksa kotak masuk Gmail Anda."]);
+        break;
+
     // 8. ADMIN: TAMBAH ARMADA MOBIL BARU + UPLOAD DARI FILE EXPLORER
     case 'add_car':
-        if (($_SESSION['user']['role'] ?? '') !== 'admin') exit;
+        requireAdmin();
         $nama = trim($_POST['nama_mobil'] ?? '');
         $kategori = trim($_POST['kategori'] ?? 'MPV');
         $transmisi = trim($_POST['transmisi'] ?? 'Automatic');
@@ -645,7 +967,7 @@ switch ($action) {
 
     // 9. ADMIN: EDIT KETERANGAN, DESKRIPSI & GANTI FOTO MOBIL
     case 'edit_car':
-        if (($_SESSION['user']['role'] ?? '') !== 'admin') exit;
+        requireAdmin();
         $carId = trim($_POST['car_id'] ?? '');
         $nama = trim($_POST['nama_mobil'] ?? '');
         $kategori = trim($_POST['kategori'] ?? 'MPV');
@@ -701,7 +1023,7 @@ switch ($action) {
 
     // 10. ADMIN: HAPUS ARMADA MOBIL
     case 'delete_car':
-        if (($_SESSION['user']['role'] ?? '') !== 'admin') exit;
+        requireAdmin();
         $carId = $input['car_id'] ?? '';
 
         $cek = $pdo->prepare("SELECT nama_mobil, status, gambar_url FROM cars WHERE id = ?");
@@ -730,7 +1052,7 @@ switch ($action) {
 
     // 11. ADMIN: UBAH CEPAT HARGA SEWA HARIAN
     case 'update_price':
-        if (($_SESSION['user']['role'] ?? '') !== 'admin') exit;
+        requireAdmin();
         $carId = $input['car_id'];
         $price = max(50000, (int)$input['price']);
 
@@ -741,7 +1063,7 @@ switch ($action) {
 
     // 12. ADMIN: KONFIRMASI MOBIL MASUK GARASI & HITUNG DENDA KETERLAMBATAN
     case 'return_car':
-        if (($_SESSION['user']['role'] ?? '') !== 'admin') exit;
+        requireAdmin();
         $rentalId = trim($input['rental_id'] ?? '');
         $defaultPercent = getLateFeePercent($pdo);
         $overridePercent = isset($input['late_fee_percent']) && $input['late_fee_percent'] !== ''
@@ -755,11 +1077,11 @@ switch ($action) {
 
         if (!$rental || !in_array($rental['status'], ['active', 'return_requested'], true)) {
             $pdo->rollBack();
-            echo json_encode(['status' => 'error', 'message' => 'Pesanan tidak valid untuk dikonfirmasi pengembaliannya.']);
-            exit;
+            jsonError('Pesanan tidak valid untuk dikonfirmasi pengembaliannya.');
         }
 
-        $actualReturnStr = $rental['waktu_user_kembali'] ?: date('Y-m-d H:i:s');
+        $sqlNow = $pdo->query("SELECT NOW()")->fetchColumn();
+        $actualReturnStr = $rental['waktu_user_kembali'] ?: $sqlNow;
         $deadlineStr = $rental['batas_kembali'];
         $lateDays = 0;
         $dendaPersen = 0.0;
@@ -787,5 +1109,9 @@ switch ($action) {
             'denda_persen' => $dendaPersen,
             'denda_nominal' => $dendaNominal
         ]);
+        break;
+
+    default:
+        jsonError('Aksi API tidak dikenal.');
         break;
 }
